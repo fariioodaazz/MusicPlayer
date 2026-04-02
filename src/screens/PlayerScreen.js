@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -7,11 +7,22 @@ import {
   TouchableOpacity,
   Alert,
 } from 'react-native';
+import { createAudioPlayer, setAudioModeAsync, useAudioPlayerStatus } from 'expo-audio';
 
 const PlayerScreen = ({ route, navigation }) => {
   const { song } = route.params;
-  const [isPlaying, setIsPlaying] = useState(false);
   const [isFavorite, setIsFavorite] = useState(false);
+
+  const player = useMemo(
+    () => createAudioPlayer(song.previewUrl ? { uri: song.previewUrl } : null, { updateInterval: 250 }),
+    [song.previewUrl]
+  );
+
+  const status = useAudioPlayerStatus(player);
+  const isPlaying = status?.playing || false;
+  const isLoading = status ? !status.isLoaded : false;
+  const positionMillis = Math.floor((status?.currentTime || 0) * 1000);
+  const durationMillis = Math.floor((status?.duration || 0) * 1000) || song.duration || 0;
 
   const formatDuration = (ms) => {
     const minutes = Math.floor(ms / 60000);
@@ -19,15 +30,53 @@ const PlayerScreen = ({ route, navigation }) => {
     return `${minutes}:${seconds < 10 ? '0' : ''}${seconds}`;
   };
 
+  useEffect(() => {
+    setAudioModeAsync({
+      playsInSilentMode: true,
+      shouldPlayInBackground: false,
+      interruptionMode: 'duckOthers',
+    }).catch((error) => {
+      console.warn('Unable to set audio mode:', error);
+    });
+
+    return () => {
+      player.remove();
+    };
+  }, [player]);
+
+  const ensurePreview = () => {
+    if (!song.previewUrl) {
+      Alert.alert('No Preview Available', 'This song does not have a playable preview link.');
+      return false;
+    }
+    return true;
+  };
+
   const handlePlayPause = () => {
-    if (song.previewUrl) {
-      setIsPlaying(!isPlaying);
-      Alert.alert(
-        isPlaying ? 'Paused' : 'Playing',
-        `${isPlaying ? 'Paused' : 'Now playing'}: ${song.name}`
-      );
-    } else {
-      Alert.alert('No Preview Available', 'This song does not have a preview available');
+    if (!ensurePreview()) {
+      return;
+    }
+
+    try {
+      if (isPlaying) {
+        player.pause();
+      } else {
+        player.play();
+      }
+    } catch (error) {
+      console.error('Error toggling playback:', error);
+      Alert.alert('Playback Error', 'Could not control playback.');
+    }
+  };
+
+  const handleStop = async () => {
+    try {
+      if (status?.isLoaded) {
+        player.pause();
+        await player.seekTo(0);
+      }
+    } catch (error) {
+      console.error('Error stopping playback:', error);
     }
   };
 
@@ -56,29 +105,41 @@ const PlayerScreen = ({ route, navigation }) => {
         <Text style={styles.album}>{song.album}</Text>
       </View>
 
-      {/* Playback Progress (Mock) */}
+      {/* Playback Progress */}
       <View style={styles.progressContainer}>
         <View style={styles.progressBar}>
-          <View style={styles.progressFill} />
+          <View
+            style={[
+              styles.progressFill,
+              {
+                width: `${durationMillis ? Math.min((positionMillis / durationMillis) * 100, 100) : 0}%`,
+              },
+            ]}
+          />
         </View>
         <View style={styles.timeContainer}>
-          <Text style={styles.time}>0:00</Text>
-          <Text style={styles.time}>{formatDuration(song.duration)}</Text>
+          <Text style={styles.time}>{formatDuration(positionMillis)}</Text>
+          <Text style={styles.time}>{formatDuration(durationMillis || song.duration || 0)}</Text>
         </View>
       </View>
 
       {/* Controls */}
       <View style={styles.controlsContainer}>
-        <TouchableOpacity style={styles.controlButton}>
-          <Text style={styles.controlButtonText}>↻</Text>
+        <TouchableOpacity style={styles.controlButton} onPress={handleStop}>
+          <Text style={styles.controlButtonText}>⏹</Text>
         </TouchableOpacity>
 
         <TouchableOpacity
-          style={[styles.playButton, isPlaying && styles.playButtonActive]}
+          style={[
+            styles.playButton,
+            isPlaying && styles.playButtonActive,
+            (!song.previewUrl || isLoading) && styles.playButtonDisabled,
+          ]}
           onPress={handlePlayPause}
+          disabled={!song.previewUrl || isLoading}
         >
           <Text style={styles.playButtonText}>
-            {isPlaying ? '⏸' : '▶'}
+            {isLoading ? '…' : isPlaying ? '⏸' : '▶'}
           </Text>
         </TouchableOpacity>
 
@@ -188,6 +249,9 @@ const styles = StyleSheet.create({
   },
   playButtonActive: {
     backgroundColor: '#1ed760',
+  },
+  playButtonDisabled: {
+    opacity: 0.7,
   },
   playButtonText: {
     fontSize: 28,
