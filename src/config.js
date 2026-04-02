@@ -1,0 +1,1 @@
+export const DEEZER_API_URL = 'https://api.deezer.com';
